@@ -1,0 +1,253 @@
+﻿<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>旅途番茄鐘</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;min-height:100svh;display:grid;place-items:center;padding:24px;background:#18271f;color:#233a30;font:1rem/1.5 system-ui,"Microsoft JhengHei",sans-serif}
+main{width:min(100%,900px);display:grid;grid-template-columns:1fr 1fr;background:#f5f1e7;border-radius:26px;overflow:hidden;box-shadow:0 26px 80px #0005}
+figure{margin:0;min-height:530px;background:#364d3e url('img/frieren-1.jpg') center/cover}
+figure{position:relative;overflow:hidden}
+canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background-color:#fff}
+@media(prefers-reduced-motion:no-preference){
+  figure:has(canvas[data-frame="rest"][data-counting="true"]){background-image:none}
+}
+main{--panel-padding:clamp(20px,5vw,52px);grid-template-areas:"scene timer" "scene settings";grid-template-rows:1fr auto}
+figure{grid-area:scene}
+section{grid-area:timer;padding:var(--panel-padding) var(--panel-padding) 0;text-align:center}
+#settings{grid-area:settings;margin:0 var(--panel-padding) var(--panel-padding);text-align:center}
+.sound-setting{justify-content:center;margin-top:12px}
+input[type="checkbox"]{width:1.15em;height:1.15em;accent-color:#254a3a}
+h1{font:700 clamp(1.8rem,5vw,2.65rem)/1.2 "Noto Serif TC","PMingLiU",serif;margin:0 0 24px}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer;border:1px solid #a5b0a1;border-radius:12px;background:transparent;padding:8px 16px}
+button[aria-pressed=true],#toggle{background:#254a3a;color:white;border-color:#254a3a}
+.row{display:flex;justify-content:center;gap:8px;flex-wrap:wrap}
+#time{font-size:clamp(2.4rem,8vw,4.25rem);font-weight:650;font-variant-numeric:tabular-nums;line-height:1;margin:25px 0 12px}
+progress{width:100%;height:9px;display:block;margin:0 0 24px;accent-color:#387153}
+#status{min-height:3em;margin:18px 0 10px}
+form{border-top:1px solid #c8cfc1;padding-top:15px}
+label{display:flex;align-items:center;gap:6px;font-size:.9rem}
+input{width:4em;padding:4px;border:1px solid #a5b0a1;border-radius:6px;background:#fffaf0}
+form button{margin-top:10px;font-size:.9rem}
+:focus-visible{outline:3px solid #925321;outline-offset:3px}
+@media(max-width:680px){
+  body{padding:12px}
+  main{grid-template-columns:1fr;grid-template-areas:"timer" "scene" "settings";grid-template-rows:auto}
+  figure{min-height:clamp(135px,38vw,245px)}
+  #settings{margin-top:16px}
+}
+</style>
+</head>
+<body>
+<main>
+<section aria-labelledby="heading">
+<h1 id="heading">旅途番茄鐘</h1>
+<div class="row" role="group" aria-label="計時模式">
+<button type="button" id="focus" aria-pressed="true">專注</button>
+<button type="button" id="rest" aria-pressed="false">休息</button>
+</div>
+<p id="time" role="timer">25:00</p>
+<progress id="progress" max="1" value="0" aria-label="計時進度"></progress>
+<div class="row">
+<button type="button" id="toggle">開始</button>
+<button type="button" id="reset">重設</button>
+</div>
+<p id="status" role="status">準備開始專注。<br>已完成 0 次專注</p>
+</section>
+<figure aria-hidden="true"><canvas id="scene"></canvas></figure>
+<form id="settings" aria-label="時長設定">
+<div class="row">
+<label>專注 <input id="focus-minutes" type="number" min="1" max="120" required value="25"> 分</label>
+<label>休息 <input id="rest-minutes" type="number" min="1" max="120" required value="5"> 分</label>
+</div>
+<button type="submit">套用時長並重設</button>
+<label class="sound-setting"><input id="completion-sound" type="checkbox" checked> 播放倒數完成提示音</label>
+</form>
+</main>
+<script>
+const get = id => document.getElementById(id);
+const duration = {focus: 25, rest: 5};
+let mode = 'focus';
+let remaining = duration.focus * 60000;
+let deadline = null;
+let completed = 0;
+const scene = get('scene');
+const sceneContext = scene.getContext('2d');
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+const frameDuration = 600;
+const restCycleDuration = 8000;
+let restAnimationFrame = null;
+const resultDuration = 2000;
+let shownFrame = null;
+let shownAngle = 0;
+let resultFrame = null;
+let resultUntil = 0;
+const frames = Object.fromEntries(['1', '2', '3', 'rest', 'win', 'boom'].map(name => {
+  const image = new Image();
+  image.addEventListener('load', drawScene);
+  image.src = 'img/frieren-' + name + '.jpg';
+  return [name, image];
+}));
+
+function drawScene() {
+  const now = Date.now();
+  const counting = deadline !== null && now < deadline;
+  scene.dataset.counting = String(counting);
+  let name = mode === 'rest' ? 'rest' : '1';
+  if (now < resultUntil) {
+    name = resultFrame;
+  } else if (counting && mode === 'focus' && !reducedMotion.matches) {
+    const elapsed = duration.focus * 60000 - (deadline - now);
+    name = String(1 + Math.floor(elapsed / frameDuration) % 3);
+  }
+  const animateRest = name === 'rest' && counting && !reducedMotion.matches;
+  if (animateRest && restAnimationFrame === null) {
+    restAnimationFrame = requestAnimationFrame(() => {
+      restAnimationFrame = null;
+      drawScene();
+    });
+  }
+
+  const image = frames[name];
+  const angle = animateRest
+    ? -(10 * Math.PI / 180) * Math.sin(2 * Math.PI * (duration.rest * 60000 - (deadline - now)) / restCycleDuration)
+    : 0;
+  if (!sceneContext || !image.naturalWidth || (name === shownFrame && angle === shownAngle)) return;
+
+  if (scene.width !== image.naturalWidth || scene.height !== image.naturalHeight) {
+    scene.width = image.naturalWidth;
+    scene.height = image.naturalHeight;
+  }
+  sceneContext.clearRect(0, 0, scene.width, scene.height);
+  sceneContext.save();
+  sceneContext.translate(scene.width / 2, scene.height / 2);
+  sceneContext.rotate(angle);
+  sceneContext.drawImage(image, -scene.width / 2, -scene.height / 2);
+  sceneContext.restore();
+  shownAngle = angle;
+  scene.dataset.frame = name;
+  shownFrame = name;
+}
+
+function showResult(name) {
+  resultFrame = name;
+  resultUntil = Date.now() + resultDuration;
+  drawScene();
+}
+
+function render() {
+  const seconds = Math.ceil(remaining / 1000);
+  const parts = [Math.floor(seconds / 60), seconds % 60];
+  const time = parts.map(value => String(value).padStart(2, '0')).join(':');
+  get('time').textContent = time;
+  document.title = time + ' · 旅途番茄鐘';
+  get('progress').value = 1 - remaining / (duration[mode] * 60000);
+  get('toggle').textContent = deadline !== null ? '暫停' : remaining < duration[mode] * 60000 ? '繼續' : '開始';
+}
+
+function announce(message) {
+  get('status').replaceChildren(message, document.createElement('br'), '已完成 ' + completed + ' 次專注');
+}
+
+function selectMode(nextMode, message) {
+  mode = nextMode;
+  deadline = null;
+  remaining = duration[mode] * 60000;
+  get('focus').setAttribute('aria-pressed', mode === 'focus');
+  get('rest').setAttribute('aria-pressed', mode === 'rest');
+  resultUntil = 0;
+  drawScene();
+  announce(message || (mode === 'focus' ? '準備開始專注。' : '準備開始休息。'));
+  render();
+}
+
+const soundSetting = get('completion-sound');
+let audioContext = null;
+
+function prepareSound() {
+  if (!soundSetting.checked) return;
+  const Audio = window.AudioContext || window.webkitAudioContext;
+  if (!Audio) return;
+  try {
+    audioContext ??= new Audio();
+    if (audioContext.state === 'suspended') audioContext.resume().catch(() => {});
+  } catch {
+    // The timer can run when the browser cannot initialize audio.
+  }
+}
+
+function playCompletionSound(finishedMode) {
+  if (!soundSetting.checked || audioContext?.state !== 'running') return;
+  const frequencies = finishedMode === 'focus' ? [523.25, 659.25] : [659.25, 523.25];
+  frequencies.forEach((frequency, index) => {
+    const start = audioContext.currentTime + index * 0.17;
+    const oscillator = audioContext.createOscillator();
+    const gain = audioContext.createGain();
+    oscillator.type = 'sine';
+    oscillator.frequency.value = frequency;
+    gain.gain.setValueAtTime(0, start);
+    gain.gain.linearRampToValueAtTime(0.12, start + 0.025);
+    gain.gain.linearRampToValueAtTime(0, start + 0.15);
+    oscillator.connect(gain);
+    gain.connect(audioContext.destination);
+    oscillator.start(start);
+    oscillator.stop(start + 0.15);
+  });
+}
+function update() {
+  if (deadline === null) return;
+  remaining = Math.max(0, deadline - Date.now());
+  if (remaining > 0) {
+    render();
+    return;
+  }
+  playCompletionSound(mode);
+  if (mode === 'focus') {
+    completed++;
+    selectMode('rest', '專注完成，按開始進入休息。');
+  } else {
+    selectMode('focus', '休息結束，可以開始下一輪專注。');
+  }
+  showResult('win');
+}
+
+soundSetting.addEventListener('change', prepareSound);
+get('toggle').addEventListener('click', () => {
+  if (deadline !== null) {
+    update();
+    if (deadline === null) return;
+    deadline = null;
+    drawScene();
+    announce('已暫停。');
+  } else {
+    prepareSound();
+    deadline = Date.now() + remaining;
+    resultUntil = 0;
+    drawScene();
+    announce(mode === 'focus' ? '專注中。' : '休息中。');
+  }
+  render();
+});
+get('reset').addEventListener('click', () => {
+  selectMode(mode, '計時已重設。');
+  showResult('boom');
+});
+get('focus').addEventListener('click', () => { if (mode !== 'focus') selectMode('focus'); });
+get('rest').addEventListener('click', () => { if (mode !== 'rest') selectMode('rest'); });
+get('settings').addEventListener('submit', event => {
+  event.preventDefault();
+  duration.focus = get('focus-minutes').valueAsNumber;
+  duration.rest = get('rest-minutes').valueAsNumber;
+  selectMode(mode, '已套用新時長。');
+});
+document.addEventListener('visibilitychange', update);
+setInterval(update, 200);
+setInterval(drawScene, 100);
+drawScene();
+render();
+</script>
+</body>
+</html>
